@@ -32,6 +32,7 @@ Usage:
   bash scripts/mig.sh restore <database> <dump.sql>
   bash scripts/mig.sh import-fdw <database>
   bash scripts/mig.sh repair-replica [-- <extra repair args...>]
+  bash scripts/hourly-repair-mariadb-replica.sh
   bash scripts/mig.sh estimate-rebuild-replica
   bash scripts/mig.sh rebuild-replica -- --yes --source-dump /path/to/all-databases.zip [extra rebuild args...]
   bash scripts/mig.sh attach-replica
@@ -59,6 +60,7 @@ Notes:
   - restore runs psql against POSTGRES_MAINTENANCE_DATABASE so dumps with CREATE DATABASE can recreate the target.
   - import-fdw mounts MariaDB base tables in schema mariadb and source views in schema mariadb_views.
   - repair-replica repairs the whole MariaDB replica and waits until Seconds_Behind is 0.
+  - hourly-repair-mariadb-replica.sh is cron-safe: check first, repair only when needed, skip if repair is already running.
   - estimate-rebuild-replica prints the command template to run on the database host.
   - rebuild-replica destructively rebuilds the local MariaDB replica from an already-transferred local dump.
 
