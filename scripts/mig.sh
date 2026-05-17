@@ -30,6 +30,20 @@ Usage:
   bash scripts/mig.sh dump-schema <database>
   bash scripts/mig.sh dump-full <database>
   bash scripts/mig.sh restore <database> <dump.sql>
+  bash scripts/mig.sh import-fdw <database>
+  bash scripts/mig.sh repair-replica [-- <extra repair args...>]
+  bash scripts/mig.sh estimate-rebuild-replica
+  bash scripts/mig.sh rebuild-replica -- --yes --source-dump /path/to/all-databases.zip [extra rebuild args...]
+  bash scripts/mig.sh attach-replica
+  bash scripts/mig.sh attach-rebuild-replica
+  bash scripts/mig.sh status-replica
+  bash scripts/mig.sh status-rebuild-replica
+  bash scripts/mig.sh progress-replica
+  bash scripts/mig.sh progress-rebuild-replica
+  bash scripts/mig.sh stop-replica
+  bash scripts/mig.sh stop-rebuild-replica
+  bash scripts/mig.sh logs-replica
+  bash scripts/mig.sh logs-rebuild-replica
 
 Notes:
   - This runs `node src/index.js migrate` inside tmux so SSH disconnects won't kill the job.
@@ -43,6 +57,10 @@ Notes:
   - dump-schema runs pg_dump --schema-only with --create/--clean/--if-exists.
   - dump-full runs pg_dump with schema and data, plus --create/--clean/--if-exists.
   - restore runs psql against POSTGRES_MAINTENANCE_DATABASE so dumps with CREATE DATABASE can recreate the target.
+  - import-fdw mounts MariaDB base tables in schema mariadb and source views in schema mariadb_views.
+  - repair-replica repairs the whole MariaDB replica and waits until Seconds_Behind is 0.
+  - estimate-rebuild-replica prints the command template to run on the database host.
+  - rebuild-replica destructively rebuilds the local MariaDB replica from an already-transferred local dump.
 
 Examples:
   bash scripts/mig.sh start 11259700
@@ -56,6 +74,10 @@ Examples:
   bash scripts/mig.sh dump-schema 11259700
   bash scripts/mig.sh dump-full 11259700
   bash scripts/mig.sh restore 11259700 backups/postgres-11259700-full-20260501T080000Z.sql
+  bash scripts/mig.sh import-fdw 11259700
+  bash scripts/mig.sh repair-replica
+  bash scripts/mig.sh estimate-rebuild-replica
+  bash scripts/mig.sh rebuild-replica -- --yes --source-dump /path/to/all-databases.zip
 EOF
 }
 
@@ -71,10 +93,20 @@ require_cmd node
 
 cmd="${1:-}"
 db="${2:-}"
+no_database_commands=" repair-replica estimate-rebuild-replica rebuild-replica attach-replica attach-rebuild-replica status-replica status-rebuild-replica progress-replica progress-rebuild-replica stop-replica stop-rebuild-replica logs-replica logs-rebuild-replica "
 
-if [[ -z "${cmd}" || -z "${db}" ]]; then
+if [[ -z "${cmd}" ]]; then
   usage
   exit 2
+fi
+
+if [[ "${no_database_commands}" != *" ${cmd} "* && -z "${db}" ]]; then
+  usage
+  exit 2
+fi
+
+if [[ "${no_database_commands}" == *" ${cmd} "* ]]; then
+  db="all"
 fi
 
 session="mig_${db}"
@@ -83,6 +115,9 @@ session_data="migdata_${db}"
 session_dump_schema="pgdump_schema_${db}"
 session_dump_full="pgdump_full_${db}"
 session_restore="pgrestore_${db}"
+session_import_fdw="importfdw_${db}"
+session_repair_replica="mariadb_replica_repair"
+session_rebuild_replica="mariadb_replica_rebuild"
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 log_dir="logs"
 backup_dir="backups"
@@ -92,24 +127,37 @@ log_file_data="${log_dir}/migrate-data-${db}-${timestamp}.log"
 log_file_dump_schema="${log_dir}/pgdump-schema-${db}-${timestamp}.log"
 log_file_dump_full="${log_dir}/pgdump-full-${db}-${timestamp}.log"
 log_file_restore="${log_dir}/pgrestore-${db}-${timestamp}.log"
+log_file_import_fdw="${log_dir}/import-fdw-${db}-${timestamp}.log"
+log_file_repair_replica="${log_dir}/mariadb-replica-repair-all-tmux-${timestamp}.log"
+log_file_rebuild_replica="${log_dir}/mariadb-replica-rebuild-all-tmux-${timestamp}.log"
 success_log_file="${log_dir}/migrate-${db}-sucess-${timestamp}.log"
 success_log_file_all="${log_dir}/migrate-all-${db}-sucess-${timestamp}.log"
 success_log_file_data="${log_dir}/migrate-data-${db}-sucess-${timestamp}.log"
 success_log_file_dump_schema="${log_dir}/pgdump-schema-${db}-sucess-${timestamp}.log"
 success_log_file_dump_full="${log_dir}/pgdump-full-${db}-sucess-${timestamp}.log"
 success_log_file_restore="${log_dir}/pgrestore-${db}-sucess-${timestamp}.log"
+success_log_file_import_fdw="${log_dir}/import-fdw-${db}-sucess-${timestamp}.log"
+success_log_file_repair_replica="${log_dir}/mariadb-replica-repair-all-sucess-${timestamp}.log"
+success_log_file_rebuild_replica="${log_dir}/mariadb-replica-rebuild-all-sucess-${timestamp}.log"
 error_log_file="${log_dir}/migrate-${db}-error-${timestamp}.log"
 error_log_file_all="${log_dir}/migrate-all-${db}-error-${timestamp}.log"
 error_log_file_data="${log_dir}/migrate-data-${db}-error-${timestamp}.log"
 error_log_file_dump_schema="${log_dir}/pgdump-schema-${db}-error-${timestamp}.log"
 error_log_file_dump_full="${log_dir}/pgdump-full-${db}-error-${timestamp}.log"
 error_log_file_restore="${log_dir}/pgrestore-${db}-error-${timestamp}.log"
+error_log_file_import_fdw="${log_dir}/import-fdw-${db}-error-${timestamp}.log"
+error_log_file_repair_replica="${log_dir}/mariadb-replica-repair-all-error-${timestamp}.log"
+error_log_file_rebuild_replica="${log_dir}/mariadb-replica-rebuild-all-error-${timestamp}.log"
 dump_schema_file="${backup_dir}/postgres-${db}-schema-${timestamp}.sql"
 dump_full_file="${backup_dir}/postgres-${db}-full-${timestamp}.sql"
 
 mkdir -p "${log_dir}" "${backup_dir}"
 
-shift 2
+if [[ "${no_database_commands}" == *" ${cmd} "* ]]; then
+  shift 1
+else
+  shift 2
+fi
 
 extra_args=()
 if [[ "${1:-}" == "--" ]]; then
@@ -144,6 +192,14 @@ latest_log_file_data() {
   ls -1t logs/migrate-data-"${db}"-*.log 2>/dev/null | grep -v -- "-error-" | grep -v -- "-sucess-" | head -n 1 || true
 }
 
+latest_log_file_repair_replica() {
+  ls -1t logs/mariadb-replica-repair-all-tmux-*.log 2>/dev/null | grep -v -- "-error-" | grep -v -- "-sucess-" | head -n 1 || true
+}
+
+latest_log_file_rebuild_replica() {
+  ls -1t logs/mariadb-replica-rebuild-all-tmux-*.log 2>/dev/null | grep -v -- "-error-" | grep -v -- "-sucess-" | head -n 1 || true
+}
+
 show_progress_hint() {
   local latest
   latest="$(latest_log_file)"
@@ -175,6 +231,32 @@ show_progress_hint_data() {
   latest="$(latest_log_file_data)"
   if [[ -z "${latest}" ]]; then
     echo "No log file found yet under logs/migrate-data-${db}-*.log"
+    return
+  fi
+
+  echo "Latest log: ${latest}"
+  echo "Last 20 log lines:"
+  tail -n 20 "${latest}" || true
+}
+
+show_progress_hint_repair_replica() {
+  local latest
+  latest="$(latest_log_file_repair_replica)"
+  if [[ -z "${latest}" ]]; then
+    echo "No log file found yet under logs/mariadb-replica-repair-all-tmux-*.log"
+    return
+  fi
+
+  echo "Latest log: ${latest}"
+  echo "Last 20 log lines:"
+  tail -n 20 "${latest}" || true
+}
+
+show_progress_hint_rebuild_replica() {
+  local latest
+  latest="$(latest_log_file_rebuild_replica)"
+  if [[ -z "${latest}" ]]; then
+    echo "No log file found yet under logs/mariadb-replica-rebuild-all-tmux-*.log"
     return
   fi
 
@@ -277,6 +359,14 @@ case "${cmd}" in
     tmux attach -t "${session_data}"
     ;;
 
+  attach-replica)
+    tmux attach -t "${session_repair_replica}"
+    ;;
+
+  attach-rebuild-replica)
+    tmux attach -t "${session_rebuild_replica}"
+    ;;
+
   status)
     if tmux has-session -t "${session}" 2>/dev/null; then
       echo "running: ${session}"
@@ -319,6 +409,34 @@ case "${cmd}" in
     fi
     ;;
 
+  status-replica)
+    if tmux has-session -t "${session_repair_replica}" 2>/dev/null; then
+      echo "running: ${session_repair_replica}"
+      echo
+      echo "(Note) status 只代表 tmux 還在，不代表 MariaDB replica 已追平。"
+      echo "      要看實際進度請看 logs 或 attach tmux。"
+      echo
+      show_progress_hint_repair_replica
+    else
+      echo "not running: ${session_repair_replica}"
+      exit 1
+    fi
+    ;;
+
+  status-rebuild-replica)
+    if tmux has-session -t "${session_rebuild_replica}" 2>/dev/null; then
+      echo "running: ${session_rebuild_replica}"
+      echo
+      echo "(Note) status 只代表 tmux 還在，不代表 MariaDB replica 已重建完成。"
+      echo "      要看實際進度請看 logs 或 attach tmux。"
+      echo
+      show_progress_hint_rebuild_replica
+    else
+      echo "not running: ${session_rebuild_replica}"
+      exit 1
+    fi
+    ;;
+
   progress)
     if tmux has-session -t "${session}" 2>/dev/null; then
       show_progress_hint
@@ -346,6 +464,24 @@ case "${cmd}" in
     fi
     ;;
 
+  progress-replica)
+    if tmux has-session -t "${session_repair_replica}" 2>/dev/null; then
+      show_progress_hint_repair_replica
+    else
+      echo "not running: ${session_repair_replica}"
+      exit 1
+    fi
+    ;;
+
+  progress-rebuild-replica)
+    if tmux has-session -t "${session_rebuild_replica}" 2>/dev/null; then
+      show_progress_hint_rebuild_replica
+    else
+      echo "not running: ${session_rebuild_replica}"
+      exit 1
+    fi
+    ;;
+
   stop)
     # Graceful stop: send Ctrl-C to the session's active pane.
     tmux send-keys -t "${session}" C-c
@@ -360,6 +496,16 @@ case "${cmd}" in
   stop-data)
     tmux send-keys -t "${session_data}" C-c
     echo "Sent Ctrl-C to ${session_data}"
+    ;;
+
+  stop-replica)
+    tmux send-keys -t "${session_repair_replica}" C-c
+    echo "Sent Ctrl-C to ${session_repair_replica}"
+    ;;
+
+  stop-rebuild-replica)
+    tmux send-keys -t "${session_rebuild_replica}" C-c
+    echo "Sent Ctrl-C to ${session_rebuild_replica}"
     ;;
 
   kill)
@@ -387,6 +533,14 @@ case "${cmd}" in
 
   logs-data)
     ls -1t logs/migrate-data-"${db}"-*.log 2>/dev/null | head -n 10 || true
+    ;;
+
+  logs-replica)
+    ls -1t logs/mariadb-replica-repair-all-*.log 2>/dev/null | head -n 10 || true
+    ;;
+
+  logs-rebuild-replica)
+    ls -1t logs/mariadb-replica-rebuild-all-*.log logs/rebuild-mariadb-replica-*.log 2>/dev/null | head -n 10 || true
     ;;
 
   dump-schema)
@@ -420,6 +574,25 @@ case "${cmd}" in
 
     restore_cmd="$(postgres_env_cmd "\${POSTGRES_MAINTENANCE_DATABASE:-postgres}") $(shell_join psql --set ON_ERROR_STOP=on --file "${dump_file}")"
     start_tmux_logged_job "${session_restore}" "${log_file_restore}" "${success_log_file_restore}" "${error_log_file_restore}" "db=${db} mode=restore file=${dump_file}" "${restore_cmd}"
+    ;;
+
+  import-fdw)
+    import_fdw_cmd="$(shell_join node scripts/import-mysql-fdw.js "${db}" "${db}")"
+    start_tmux_logged_job "${session_import_fdw}" "${log_file_import_fdw}" "${success_log_file_import_fdw}" "${error_log_file_import_fdw}" "db=${db} mode=import-fdw schema=mariadb view_schema=mariadb_views" "${import_fdw_cmd}"
+    ;;
+
+  repair-replica)
+    repair_replica_cmd="$(shell_join node scripts/repair-mariadb-replica.js --all --repair --allow-skip-event --until-caught-up --max-rounds 2000 --wait-ms 5000 "${extra_args[@]}")"
+    start_tmux_logged_job "${session_repair_replica}" "${log_file_repair_replica}" "${success_log_file_repair_replica}" "${error_log_file_repair_replica}" "mode=mariadb-replica-repair scope=all until-caught-up" "${repair_replica_cmd}"
+    ;;
+
+  rebuild-replica)
+    rebuild_replica_cmd="$(shell_join bash scripts/rebuild-mariadb-replica.sh "${extra_args[@]}")"
+    start_tmux_logged_job "${session_rebuild_replica}" "${log_file_rebuild_replica}" "${success_log_file_rebuild_replica}" "${error_log_file_rebuild_replica}" "mode=mariadb-replica-rebuild scope=all destructive=yes" "${rebuild_replica_cmd}"
+    ;;
+
+  estimate-rebuild-replica)
+    bash scripts/rebuild-mariadb-replica.sh --estimate "${extra_args[@]}"
     ;;
 
   *)

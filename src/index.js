@@ -8,14 +8,12 @@ import { runMigrations } from './migrations/index.js';
 import { migrateComments } from './migrations/comment.js';
 import { migrateRoutines, migrateRoutineStubs } from './migrations/routine.js';
 import { migrateTriggers } from './migrations/trigger.js';
-import { migrateViews } from './migrations/view.js';
+import { parseCommaSeparatedList, ensurePostgresDatabaseIfNotDryRun } from './utils/cli.js';
 
 function mergeMigrationOptions(config, options = {}) {
   const selectedTables = options.table
-    ? options.table.split(',').map((value) => value.trim()).filter(Boolean)
-    : options.tables
-      ? options.tables.split(',').map((value) => value.trim()).filter(Boolean)
-      : config.migration.tables;
+    ? [options.table]
+    : parseCommaSeparatedList(options.tables || config.migration.tables.join(','));
 
   return {
     ...config,
@@ -102,9 +100,7 @@ async function migrate(options) {
   const context = createContext(options);
 
   try {
-    if (!context.config.migration.dryRun && !context.config.migration.dataOnly) {
-      await ensurePostgresDatabase(context.config.postgres, context.logger);
-    }
+    await ensurePostgresDatabaseIfNotDryRun(context.config, context.logger);
 
     await runMigrations(context);
   } catch (error) {
@@ -113,28 +109,12 @@ async function migrate(options) {
   }
 }
 
-async function views(options) {
-  const context = createContext(options);
-
-  try {
-    if (!context.config.migration.dryRun) {
-      await ensurePostgresDatabase(context.config.postgres, context.logger);
-    }
-
-    await migrateViews(context);
-  } catch (error) {
-    await closeContext(context);
-    throw error;
-  }
-}
 
 async function routines(options) {
   const context = createContext(options);
 
   try {
-    if (!context.config.migration.dryRun) {
-      await ensurePostgresDatabase(context.config.postgres, context.logger);
-    }
+    await ensurePostgresDatabaseIfNotDryRun(context.config, context.logger);
 
     await migrateRoutines(context);
   } catch (error) {
@@ -147,9 +127,7 @@ async function routineStubs(options) {
   const context = createContext(options);
 
   try {
-    if (!context.config.migration.dryRun) {
-      await ensurePostgresDatabase(context.config.postgres, context.logger);
-    }
+    await ensurePostgresDatabaseIfNotDryRun(context.config, context.logger);
 
     await migrateRoutineStubs(context);
   } catch (error) {
@@ -162,9 +140,7 @@ async function triggers(options) {
   const context = createContext(options);
 
   try {
-    if (!context.config.migration.dryRun) {
-      await ensurePostgresDatabase(context.config.postgres, context.logger);
-    }
+    await ensurePostgresDatabaseIfNotDryRun(context.config, context.logger);
 
     await migrateTriggers(context);
   } catch (error) {
@@ -186,19 +162,11 @@ async function grant(options) {
 
 async function comments(options) {
   const context = createContext(options);
-  const selectedTables = options.tables
-    ? options.tables.split(',').map((value) => value.trim()).filter(Boolean)
-    : options.table
-      ? [options.table]
-      : [];
-  const selectedRoutines = options.routines
-    ? options.routines.split(',').map((value) => value.trim()).filter(Boolean)
-    : [];
+  const selectedTables = parseCommaSeparatedList(options.tables);
+  const selectedRoutines = parseCommaSeparatedList(options.routines);
 
   try {
-    if (!context.config.migration.dryRun) {
-      await ensurePostgresDatabase(context.config.postgres, context.logger);
-    }
+    await ensurePostgresDatabaseIfNotDryRun(context.config, context.logger);
 
     await migrateComments({
       ...context,

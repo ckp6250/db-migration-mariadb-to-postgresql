@@ -57,6 +57,20 @@ read_restore_file() {
   done
 }
 
+read_source_dump_file() {
+  source_dump_file=""
+  while [[ -z "${source_dump_file}" ]]; do
+    read -r -p "請輸入已傳回本機的 primary dump 檔路徑（.zip/.sql/.sql.gz）：" source_dump_file
+
+    if [[ -z "${source_dump_file}" ]]; then
+      echo "dump 檔路徑不可空白。"
+    elif [[ ! -f "${source_dump_file}" ]]; then
+      echo "找不到 dump 檔：${source_dump_file}"
+      source_dump_file=""
+    fi
+  done
+}
+
 run_all() {
   local action="$1"
   local needs_extra_args="${2:-false}"
@@ -172,6 +186,67 @@ stop_data_session() {
   fi
 }
 
+stop_replica_session() {
+  if bash "${mig_script}" stop-replica; then
+    sleep 2
+  fi
+
+  if bash "${mig_script}" status-replica >/dev/null 2>&1; then
+    echo "MariaDB replica repair tmux session 仍存在，請用 tmux kill-session -t mariadb_replica_repair 強制關閉。"
+  else
+    echo "MariaDB replica repair 已停止。"
+  fi
+}
+
+stop_rebuild_replica_session() {
+  if bash "${mig_script}" stop-rebuild-replica; then
+    sleep 2
+  fi
+
+  if bash "${mig_script}" status-rebuild-replica >/dev/null 2>&1; then
+    echo "MariaDB replica rebuild tmux session 仍存在，請用 tmux kill-session -t mariadb_replica_rebuild 強制關閉。"
+  else
+    echo "MariaDB replica rebuild 已停止。"
+  fi
+}
+
+run_rebuild_replica() {
+  echo "第20項只接受已經從資料庫主機傳回本機的 dump 檔，不會連 primary dump，也不會鎖 primary。"
+  read_source_dump_file
+  echo
+  echo "警告：這會清空本機 replica 的非系統資料庫，並從本機 dump 檔匯入。"
+  echo "dump 檔必須是在資料庫主機上用 --master-data=2 產生，才能接續 replication 座標。"
+  read -r -p "確定要啟動 rebuild-replica 嗎？請輸入 YES：" answer
+
+  if [[ "${answer}" != "YES" ]]; then
+    echo "已取消。"
+    return
+  fi
+
+  read_extra_args
+  if [[ -n "${extra_args}" ]]; then
+    read -r -a parsed_extra_args <<< "${extra_args}"
+    bash "${mig_script}" rebuild-replica -- --yes --source-dump "${source_dump_file}" "${parsed_extra_args[@]}"
+    echo
+    echo "rebuild-replica 已送進 tmux："
+    echo "  26 attach-rebuild-replica"
+    echo "  27 status-rebuild-replica"
+    echo "  28 progress-rebuild-replica"
+    echo "  29 logs-rebuild-replica"
+    echo "  30 stop-rebuild-replica"
+    return
+  fi
+
+  bash "${mig_script}" rebuild-replica -- --yes --source-dump "${source_dump_file}"
+  echo
+  echo "rebuild-replica 已送進 tmux："
+  echo "  26 attach-rebuild-replica"
+  echo "  27 status-rebuild-replica"
+  echo "  28 progress-rebuild-replica"
+  echo "  29 logs-rebuild-replica"
+  echo "  30 stop-rebuild-replica"
+}
+
 run_restore() {
   read_database
   read_restore_file
@@ -200,6 +275,20 @@ show_menu() {
 15. dump-schema - 備份 PostgreSQL 完整結構定義（不含資料，pg_dump schema-only）
 16. dump-full   - 備份 PostgreSQL 完整結構定義 + 資料（pg_dump full）
 17. restore     - 回存 PostgreSQL SQL dump（psql，走 tmux）
+18. import-fdw  - 匯入 MariaDB 外部表（表到 mariadb，view 到 mariadb_views，走 tmux）
+19. repair-replica - 修復 MariaDB 主從同步並反覆測試直到追平（走 tmux）
+	20. rebuild-replica - 用已傳回本機的 dump/zip 重建本機 MariaDB replica（會清空 replica，走 tmux）
+21. attach-replica - 連進 MariaDB replica repair tmux（第19項）
+22. status-replica - 查看 MariaDB replica repair 狀態（第19項）
+23. progress-replica - 查看 MariaDB replica repair 最新 log（第19項）
+24. logs-replica - 列出 MariaDB replica repair logs（第19項）
+25. stop-replica - 停止 MariaDB replica repair（第19項）
+26. attach-rebuild-replica - 連進 MariaDB replica rebuild tmux（第20項）
+27. status-rebuild-replica - 查看 MariaDB replica rebuild 狀態（第20項）
+28. progress-rebuild-replica - 查看 MariaDB replica rebuild 最新 log（第20項）
+29. logs-rebuild-replica - 列出 MariaDB replica rebuild logs（第20項）
+30. stop-rebuild-replica - 停止 MariaDB replica rebuild（第20項）
+31. dump-host-command - 顯示資料庫主機上 dump + zip 的指令範本
 
  0. 結束
 ----------------
@@ -276,6 +365,60 @@ while true; do
       ;;
     17)
       run_restore
+      pause
+      ;;
+    18)
+      run_all import-fdw
+      pause
+      ;;
+    19)
+      bash "${mig_script}" repair-replica
+      pause
+      ;;
+    20)
+      run_rebuild_replica
+      pause
+      ;;
+    21)
+      bash "${mig_script}" attach-replica
+      ;;
+    22)
+      bash "${mig_script}" status-replica
+      pause
+      ;;
+    23)
+      bash "${mig_script}" progress-replica
+      pause
+      ;;
+    24)
+      bash "${mig_script}" logs-replica
+      pause
+      ;;
+    25)
+      stop_replica_session
+      pause
+      ;;
+    26)
+      bash "${mig_script}" attach-rebuild-replica
+      ;;
+    27)
+      bash "${mig_script}" status-rebuild-replica
+      pause
+      ;;
+    28)
+      bash "${mig_script}" progress-rebuild-replica
+      pause
+      ;;
+    29)
+      bash "${mig_script}" logs-rebuild-replica
+      pause
+      ;;
+    30)
+      stop_rebuild_replica_session
+      pause
+      ;;
+    31)
+      bash "${mig_script}" estimate-rebuild-replica
       pause
       ;;
     0)

@@ -13,6 +13,7 @@
     "migrate:triggers": "node src/index.js migrate-triggers",
     "check": "node src/index.js check",
     "grant": "node src/index.js grant",
+    "repair:mariadb-replica": "node scripts/repair-mariadb-replica.js",
     "lint": "eslint ."
   },
   "engines": {

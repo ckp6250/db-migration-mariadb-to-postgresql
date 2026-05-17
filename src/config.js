@@ -29,7 +29,9 @@ function readBoolean(name, fallback) {
 }
 
 function readInteger(name, fallback) {
-  const rawValue = process.env[name] ?? fallback;
+  const rawValue = process.env[name] === undefined || process.env[name] === null || String(process.env[name]).trim() === ''
+    ? fallback
+    : process.env[name];
   const value = Number.parseInt(rawValue, 10);
 
   if (Number.isNaN(value)) {
@@ -87,6 +89,14 @@ export function loadConfig() {
       password: process.env.MARIADB_PASSWORD,
       database: process.env.MARIADB_DATABASE,
       connectionLimit: 5
+    },
+    mariadbPrimary: {
+      host: (process.env.MARIADB_PRIMARY_HOST ?? '').trim(),
+      port: readInteger('MARIADB_PRIMARY_PORT', process.env.MARIADB_PORT),
+      user: process.env.MARIADB_PRIMARY_USER || process.env.MARIADB_USER,
+      password: process.env.MARIADB_PRIMARY_PASSWORD || process.env.MARIADB_PASSWORD,
+      database: process.env.MARIADB_PRIMARY_DATABASE || process.env.MARIADB_DATABASE,
+      connectionLimit: 2
     },
     postgres: {
       host: process.env.POSTGRES_HOST,

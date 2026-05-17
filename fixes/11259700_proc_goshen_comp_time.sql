@@ -67,6 +67,25 @@ BEGIN
 END;
 $function$;
 
+DO $$
+DECLARE
+    routine_kind "char";
+BEGIN
+    SELECT p.prokind
+    INTO routine_kind
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND p.proname = 'proc_goshen_調休進發存表'
+      AND p.proargtypes = '1043 1082 1082 23'::oidvector;
+
+    IF routine_kind = 'p' THEN
+        DROP PROCEDURE public."proc_goshen_調休進發存表"(character varying, date, date, integer);
+    ELSIF routine_kind = 'f' THEN
+        DROP FUNCTION public."proc_goshen_調休進發存表"(character varying, date, date, integer);
+    END IF;
+END $$;
+
 CREATE OR REPLACE FUNCTION public."proc_goshen_調休進發存表"(vpersonid character varying, vbdate date, vldate date, vtype integer)
 RETURNS TABLE("序" numeric, "部門" character varying, "代碼" character varying, "姓名" character varying, "日期" character varying, "加班事由" character varying, "時間帶" character varying, "進" numeric, "發" numeric, "存" numeric, "備註" character varying, autoinc_id numeric)
 LANGUAGE plpgsql
